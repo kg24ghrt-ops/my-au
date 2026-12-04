@@ -7,6 +7,19 @@
 - Learning rate: 0.0003 (AdamW)
 - Weight decay: 0.01, gradient clipping: 1.0
 - Backend: CPU (Vulkan validation-only)
+- max_context: 2,048
+
+## Configuration validation
+
+All configuration values are validated before model construction:
+
+- `ModelConfig::validate()` checks vocab_size, max_context, num_layers,
+  num_heads, head_dim, ffn_dim, hidden_dim (= num_heads × head_dim),
+  rms_norm_eps, seed
+- `TrainConfig::validate()` checks batch_size, seq_len, learning_rate,
+  weight_decay, grad_clip, cpu_threads
+- `use_gpu=true` is rejected (GPU training is validation-only; CPU is the
+  training backend)
 
 ## Running a smoke test
 
@@ -15,7 +28,7 @@ cargo run --release
 ```
 
 Trains 10 steps on a tiny synthetic next-token batch and prints decreasing loss,
-then round-trips a checkpoint.
+then round-trips a checkpoint with optimizer state.
 
 ## Training loop
 
@@ -28,9 +41,14 @@ then round-trips a checkpoint.
 
 ## Checkpointing
 
-- Saved as `serde_json` with `ModelConfig` + all parameter data/shapes.
-- `Checkpoint::save` / `Checkpoint::load`.
-- Reload applies parameter data back into the model.
+- Saved as `serde_json` with `ModelConfig`, `TrainConfig`, all parameter
+  data/shapes, AdamW optimizer state (m, v, t), step counter, and seed.
+- `Checkpoint::from_training()` / `Checkpoint::load()`.
+- `Checkpoint::apply_to_params()` restores parameter data with runtime
+  validation (Result-based, not debug_assert).
+- `Checkpoint::restore_optimizer()` restores AdamW state.
+- A restored training session behaves consistently with an uninterrupted
+  session (within floating-point tolerance).
 
 ## Resource management (mobile)
 

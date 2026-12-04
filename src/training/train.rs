@@ -14,6 +14,8 @@ pub struct TrainState {
 
 impl TrainState {
     pub fn new(model_config: &ModelConfig, train_config: &TrainConfig) -> Self {
+        model_config.validate().expect("invalid model config");
+        train_config.validate().expect("invalid train config");
         let model = Transformer::new(model_config);
         let param_count = model_config.param_count();
         eprintln!("[pocketmind] model params: {}", param_count);

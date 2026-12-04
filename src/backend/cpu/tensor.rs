@@ -140,9 +140,7 @@ pub fn broadcast_shape(a: &[usize], b: &[usize]) -> Option<Vec<usize>> {
         let bi = if i < pad_b { 1 } else { b[i - pad_b] };
         let d = if ai == 1 {
             bi
-        } else if bi == 1 {
-            ai
-        } else if ai == bi {
+        } else if bi == 1 || ai == bi {
             ai
         } else {
             return None;
@@ -512,9 +510,7 @@ pub fn matmul(a: &TensorHandle, b: &TensorHandle) -> TensorHandle {
     for i in 0..bmax {
         batch_shape[i] = if ab[i] == 1 {
             bbv[i]
-        } else if bbv[i] == 1 {
-            ab[i]
-        } else if ab[i] == bbv[i] {
+        } else if bbv[i] == 1 || ab[i] == bbv[i] {
             ab[i]
         } else {
             panic!(
@@ -645,7 +641,7 @@ pub fn matmul(a: &TensorHandle, b: &TensorHandle) -> TensorHandle {
 
 pub fn slice_last(t: &TensorHandle, start: usize, end: usize) -> TensorHandle {
     let t = t.clone();
-    debug_assert!(t.shape.len() >= 1);
+    debug_assert!(!t.shape.is_empty());
     let last = t.shape.len() - 1;
     debug_assert!(start < end && end <= t.shape[last]);
     let mut shape = t.shape.clone();

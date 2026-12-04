@@ -1,5 +1,8 @@
 //! Model parameters.
 
+use rand::Rng;
+use rand::RngCore;
+
 /// A trainable parameter: owns its data independently of the autodiff graph.
 /// Each forward pass builds graph tensors from `data`; backward writes gradients
 /// into `grad`; the optimizer updates `data`.
@@ -24,15 +27,16 @@ impl Param {
         let n: usize = shape.iter().product();
         Self::new(vec![0.0f32; n], shape.to_vec(), requires_grad)
     }
-    pub fn randn(shape: &[usize], scale: f32, requires_grad: bool) -> Self {
+    pub fn randn<R: RngCore>(
+        rng: &mut R,
+        shape: &[usize],
+        scale: f32,
+        requires_grad: bool,
+    ) -> Self {
         let n: usize = shape.iter().product();
         let mut data = Vec::with_capacity(n);
-        let mut seed: u64 = 0x9e3779b97f4a7c15;
         for _ in 0..n {
-            seed = seed
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            let x = ((seed >> 33) as f32) / ((1u64 << 31) as f32) * 2.0 - 1.0;
+            let x: f32 = rng.gen_range(-1.0..1.0);
             data.push(x * scale);
         }
         Self::new(data, shape.to_vec(), requires_grad)
@@ -50,19 +54,23 @@ impl Param {
 }
 
 /// Collection of all trainable parameters, in a flat order for the optimizer.
+#[derive(Default)]
 pub struct ParamList {
     pub params: Vec<Param>,
 }
 
 impl ParamList {
     pub fn new() -> Self {
-        Self { params: Vec::new() }
+        Self::default()
     }
     pub fn push(&mut self, p: Param) {
         self.params.push(p);
     }
     pub fn len(&self) -> usize {
         self.params.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.params.is_empty()
     }
     pub fn grads(&self) -> Vec<Option<Vec<f32>>> {
         self.params.iter().map(|p| p.grad.clone()).collect()

@@ -8,6 +8,7 @@ use crate::backend::cpu::tensor::{
 use crate::config::ModelConfig;
 
 /// Indexes into a param graph tensor vec for one transformer block.
+#[derive(Clone)]
 pub struct BlockParamIdx {
     pub w_q: usize,
     pub w_k: usize,
@@ -20,6 +21,7 @@ pub struct BlockParamIdx {
     pub norm2_g: usize,
 }
 
+#[derive(Clone)]
 pub struct TransformerBlock {
     pub idx: BlockParamIdx,
     pub config: ModelConfig,
@@ -63,9 +65,9 @@ impl TransformerBlock {
         }
     }
 
-    pub fn forward<'a>(
+    pub fn forward(
         &self,
-        pg: &'a [TensorHandle],
+        pg: &[TensorHandle],
         x: &TensorHandle,
         cos: &TensorHandle,
         sin: &TensorHandle,

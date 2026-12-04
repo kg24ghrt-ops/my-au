@@ -4,19 +4,32 @@
 
 - Every corpus must document its source and license.
 - No silent website scraping or large dataset downloads.
-- Local UTF-8 text files and user-supplied corpora supported.
+- Local UTF-8 text files supported.
 - English public-domain text and properly licensed Burmese text only.
 
-## Processing
+## Dataset pipeline (implemented)
 
-- Remove exact duplicates.
-- Consistent Unicode normalization.
-- Detect malformed input (invalid UTF-8 rejected).
-- Prevent validation leakage (train/val split before any shuffle).
-- Chunked processing to avoid unnecessary RAM usage.
-- Small storage footprint.
+The `src/dataset/` module provides:
+
+- **UTF-8 validation**: strict UTF-8 checking; invalid records detected and counted
+- **Unicode normalization**: optional NFC normalization
+- **Deduplication**: exact duplicate removal
+- **Length filtering**: configurable min/max document length
+- **Deterministic train/val split**: seeded RNG shuffle, no leakage
+- **Language detection**: heuristic based on Unicode script ranges (Burmese 0x1000-0x109F, Latin)
+- **Sequence construction**: fixed-length next-token blocks from token IDs
+- **Statistics**: document counts, byte/char counts, duplicates removed, invalid records
+
+## Processing guarantees
+
+- No automatic downloads
+- No invented training examples
+- Deterministic loading (seeded shuffle)
+- Train/validation separation before any shuffle
+- Chunked processing to avoid unnecessary RAM usage
+- Small storage footprint
 
 ## Status
 
-The dataset pipeline (`src/dataset/`) is a stub in M1. Real bilingual corpora
-must be supplied by the user and their provenance recorded before training.
+Dataset pipeline is implemented but no real-data training has been run.
+Synthetic data is used strictly for unit tests.

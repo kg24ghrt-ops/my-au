@@ -4,12 +4,14 @@
 
 use crate::backend::cpu::ops::{cross_entropy, embedding};
 use crate::backend::cpu::tensor::{
-    self, backward, matmul, reshape, rmsnorm, slice_last, transpose, TensorHandle,
+    self, backward, matmul, reshape, rmsnorm, slice_dim, transpose, TensorHandle,
 };
 use crate::config::ModelConfig;
 use crate::model::block::TransformerBlock;
 use crate::model::params::{Param, ParamList};
+use rand::rngs::StdRng;
 use rand::Rng;
+use rand::SeedableRng;
 
 pub struct Transformer {
     pub params: ParamList,
@@ -24,10 +26,12 @@ pub struct Transformer {
 
 impl Transformer {
     pub fn new(config: &ModelConfig) -> Self {
+        config.validate().expect("invalid model config");
+
         let d = config.d_model();
         let v = config.vocab_size;
         let scale = 1.0 / (d as f32).sqrt();
-        let mut rng = rand::thread_rng();
+        let mut rng = StdRng::seed_from_u64(config.seed);
         let mut params = ParamList::new();
 
         let embed_data: Vec<f32> = (0..(v * d))
@@ -63,14 +67,9 @@ impl Transformer {
             ] {
                 let n: usize = shape.iter().product();
                 let mut data = Vec::with_capacity(n);
-                let mut seed: u64 = 0x9e3779b97f4a7c15;
-                let scale = scale_factor;
                 for _ in 0..n {
-                    seed = seed
-                        .wrapping_mul(6364136223846793005)
-                        .wrapping_add(1442695040888963407);
-                    let x = ((seed >> 33) as f32) / ((1u64 << 31) as f32) * 2.0 - 1.0;
-                    data.push(x * scale);
+                    let x: f32 = rng.gen_range(-1.0..1.0);
+                    data.push(x * scale_factor);
                 }
                 params.params.push(Param::new(data, shape, true));
             }
@@ -177,7 +176,8 @@ impl Transformer {
             h = block.forward(&pg, &h, &self.cos, &self.sin, self.neg_inf);
         }
         h = rmsnorm(&h, norm_g_t, self.config.rms_norm_eps, 2);
-        let last = slice_last(&h, seq_len - 1, seq_len);
+        // Slice along the sequence dimension (dim 1) to get the last position.
+        let last = slice_dim(&h, 1, seq_len - 1, seq_len); // [b, 1, d]
         let last = reshape(&last, vec![b, last.shape[2]]);
         let w_t = transpose(embed_t, 0, 1);
         matmul(&last, &w_t)

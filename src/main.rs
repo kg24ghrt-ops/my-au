@@ -15,6 +15,7 @@ fn main() {
         ffn_dim: 32,
         rms_norm_eps: 1e-5,
         activation: pocketmind_m1::config::Activation::Swiglu,
+        seed: 0x9e3779b97f4a7c15,
     };
     let train_cfg = TrainConfig {
         seq_len: 16,
@@ -48,11 +49,22 @@ fn main() {
     }
 
     // checkpoint round trip
-    let ckpt = Checkpoint::from_params(state.model.params(), state.model.config.clone());
+    let ckpt = Checkpoint::from_training(
+        state.model.params(),
+        &state.optim,
+        &state.model.config,
+        &state.config,
+        state.step,
+    );
     let path = std::env::temp_dir().join("pocketmind_m1_ckpt.bin");
     ckpt.save(&path).expect("save ckpt");
     let loaded = Checkpoint::load(&path).expect("load ckpt");
-    loaded.apply_to_params(state.model.params_mut());
+    loaded
+        .apply_to_params(state.model.params_mut())
+        .expect("apply params");
+    loaded
+        .restore_optimizer(&mut state.optim)
+        .expect("restore optim");
     eprintln!("[pocketmind] checkpoint round-trip OK");
 
     eprintln!("[pocketmind] done");

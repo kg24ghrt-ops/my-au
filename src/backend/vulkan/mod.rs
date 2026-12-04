@@ -440,21 +440,6 @@ pub fn validate_elementwise() -> Result<f32, String> {
     Ok(max_diff)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn vulkan_elementwise_matches_cpu() {
-        let max_diff = validate_elementwise().expect("vulkan validation should run on this device");
-        assert!(
-            max_diff < 1e-4,
-            "vulkan/CPU mismatch too large: {}",
-            max_diff
-        );
-    }
-}
-
 fn create_shader_module(
     device: &ash::Device,
     spirv: &[u8],
@@ -477,4 +462,19 @@ fn find_memory_type(
         (type_bits & (1 << i)) != 0
             && (props.memory_types[*i as usize].property_flags & flags) == flags
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vulkan_elementwise_matches_cpu() {
+        let max_diff = validate_elementwise().expect("vulkan validation should run on this device");
+        assert!(
+            max_diff < 1e-4,
+            "vulkan/CPU mismatch too large: {}",
+            max_diff
+        );
+    }
 }

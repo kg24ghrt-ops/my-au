@@ -1,6 +1,7 @@
 //! AdamW optimizer with gradient clipping.
 
 use crate::model::params::ParamList;
+use serde::{Deserialize, Serialize};
 
 pub struct AdamW {
     pub lr: f32,
@@ -11,6 +12,19 @@ pub struct AdamW {
     pub grad_clip: f32,
     pub t: usize,
     /// first and second moments per param
+    pub m: Vec<Vec<f32>>,
+    pub v: Vec<Vec<f32>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AdamWState {
+    pub lr: f32,
+    pub beta1: f32,
+    pub beta2: f32,
+    pub eps: f32,
+    pub weight_decay: f32,
+    pub grad_clip: f32,
+    pub t: usize,
     pub m: Vec<Vec<f32>>,
     pub v: Vec<Vec<f32>>,
 }
@@ -83,5 +97,34 @@ impl AdamW {
                 p.data[j] -= self.lr * update;
             }
         }
+    }
+
+    /// Export optimizer state for checkpointing.
+    pub fn state(&self) -> AdamWState {
+        AdamWState {
+            lr: self.lr,
+            beta1: self.beta1,
+            beta2: self.beta2,
+            eps: self.eps,
+            weight_decay: self.weight_decay,
+            grad_clip: self.grad_clip,
+            t: self.t,
+            m: self.m.clone(),
+            v: self.v.clone(),
+        }
+    }
+
+    /// Restore optimizer state from a checkpoint.
+    pub fn load_state(&mut self, state: AdamWState) -> Result<(), String> {
+        self.lr = state.lr;
+        self.beta1 = state.beta1;
+        self.beta2 = state.beta2;
+        self.eps = state.eps;
+        self.weight_decay = state.weight_decay;
+        self.grad_clip = state.grad_clip;
+        self.t = state.t;
+        self.m = state.m;
+        self.v = state.v;
+        Ok(())
     }
 }

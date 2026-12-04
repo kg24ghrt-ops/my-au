@@ -90,7 +90,35 @@ fn gather_pairs(t: &TensorHandle, offset: usize, dim_len: usize) -> TensorHandle
         }
         data.push(t.data[i_idx]);
     }
-    tensor::Tensor::new(data, shape, t.requires_grad)
+    let out = tensor::Tensor::new(data, shape.clone(), t.requires_grad);
+    if t.requires_grad {
+        let out_rc = out.clone();
+        let strides = strides;
+        let t_shape = t.shape.clone();
+        let shape = shape;
+        let offset = offset;
+        out.add_child(&t);
+        *out.backward.borrow_mut() = Some(Box::new(move || {
+            let og = out_rc.grad_opt().unwrap();
+            let mut g = vec![0.0f32; t_shape.iter().product()];
+            for o_idx in 0..og.len() {
+                let mut coords = vec![0usize; shape.len()];
+                let mut rem = o_idx;
+                for i in (0..shape.len()).rev() {
+                    coords[i] = rem % shape[i];
+                    rem /= shape[i];
+                }
+                let mut i_idx = 0usize;
+                for (i, c) in coords.iter().enumerate() {
+                    let cc = if i == last { offset + c * 2 } else { *c };
+                    i_idx += cc * strides[i];
+                }
+                g[i_idx] += og[o_idx];
+            }
+            accum_grad(&t, g);
+        }));
+    }
+    out
 }
 
 fn scatter_interleave(even: &TensorHandle, odd: &TensorHandle, d: usize) -> TensorHandle {
