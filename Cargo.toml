@@ -1,0 +1,31 @@
+[package]
+name = "pocketmind-m1"
+version = "0.1.0"
+edition = "2021"
+description = "PocketMind M1: ~1M parameter bilingual English-Burmese Transformer for Android ARM64"
+
+[dependencies]
+# Serialization (config, checkpoints)
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+bincode = "2"
+serde_json = "1"
+
+# Vulkan compute bindings (headless compute validation, no surface required).
+ash = "0.38"
+bytemuck = "1"
+half = "2"
+
+# Utilities
+num-traits = "0.2"
+rand = "0.8"
+unicode-normalization = "0.1"
+
+[workspace]
+
+[profile.release]
+opt-level = 2
+codegen-units = 1
+
+[profile.dev]
+opt-level = 0
