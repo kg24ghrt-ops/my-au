@@ -516,17 +516,16 @@ pub fn matmul(a: &TensorHandle, b: &TensorHandle) -> TensorHandle {
     let batch: usize = batch_shape.iter().product();
     let a_batch_strides = strides_of(a_batch);
     let b_batch_strides = strides_of(b_batch);
-    let mut data = vec![0.0f32; batch * m * n];
-    // iterate over broadcast batch
+    // precompute per-batch-element data offsets (decode once, outside hot loop)
+    let mut a_offsets = vec![0usize; batch];
+    let mut b_offsets = vec![0usize; batch];
     for bt in 0..batch {
-        // decode bt into broadcast batch coords
         let mut coords = vec![0usize; bmax];
         let mut rem = bt;
         for i in (0..bmax).rev() {
             coords[i] = rem % batch_shape[i];
             rem /= batch_shape[i];
         }
-        // map to a-batch index and b-batch index
         let mut a_bt = 0usize;
         let mut b_bt = 0usize;
         for i in 0..ba {
@@ -541,16 +540,30 @@ pub fn matmul(a: &TensorHandle, b: &TensorHandle) -> TensorHandle {
                 b_bt += coords[bi] * b_batch_strides[i];
             }
         }
+        a_offsets[bt] = a_bt * m * k;
+        b_offsets[bt] = b_bt * k * n;
+    }
+    let mut data = vec![0.0f32; batch * m * n];
+    let mut acc = vec![0.0f32; n];
+    // cache-friendly (i, p, j): b row is contiguous in j
+    for bt in 0..batch {
+        let a_off = a_offsets[bt];
+        let b_off = b_offsets[bt];
+        let out_base = bt * m * n;
         for i in 0..m {
-            let base_a = a_bt * m * k + i * k;
-            let base_o = bt * m * n + i * n;
+            let a_row = a_off + i * k;
+            let out_row = out_base + i * n;
             for j in 0..n {
-                let mut acc = 0.0f32;
-                for p in 0..k {
-                    acc += a.data[base_a + p] * b.data[b_bt * k * n + p * n + j];
-                }
-                data[base_o + j] = acc;
+                acc[j] = 0.0f32;
             }
+            for p in 0..k {
+                let av = a.data[a_row + p];
+                let b_row = b_off + p * n;
+                for j in 0..n {
+                    acc[j] += av * b.data[b_row + j];
+                }
+            }
+            data[out_row..out_row + n].copy_from_slice(&acc[..n]);
         }
     }
     let requires_grad = a.requires_grad || b.requires_grad;
@@ -576,9 +589,9 @@ pub fn matmul(a: &TensorHandle, b: &TensorHandle) -> TensorHandle {
             } else {
                 None
             };
-            let ba = a_batch.len();
-            let bb = b_batch.len();
-            let bmax = ba.max(bb);
+            // recompute per-batch offsets inside the backward closure
+            let mut a_offsets = vec![0usize; batch];
+            let mut b_offsets = vec![0usize; batch];
             for bt in 0..batch {
                 let mut coords = vec![0usize; bmax];
                 let mut rem = bt;
@@ -600,19 +613,41 @@ pub fn matmul(a: &TensorHandle, b: &TensorHandle) -> TensorHandle {
                         b_bt += coords[bi] * b_batch_strides[i];
                     }
                 }
-                for i in 0..m {
-                    let base_o = bt * m * n + i * n;
-                    let base_a = a_bt * m * k + i * k;
-                    for j in 0..n {
-                        let g = og[base_o + j];
-                        if let Some(ref mut ga) = ga {
-                            for p in 0..k {
-                                ga[base_a + p] += g * b.data[b_bt * k * n + p * n + j];
+                a_offsets[bt] = a_bt * m * k;
+                b_offsets[bt] = b_bt * k * n;
+            }
+            // grad w.r.t. a: ga[i,p] = sum_j og[i,j] * b[p,j]  (b contiguous in j)
+            if let Some(ref mut ga) = ga {
+                for bt in 0..batch {
+                    let a_off = a_offsets[bt];
+                    let b_off = b_offsets[bt];
+                    let out_base = bt * m * n;
+                    for i in 0..m {
+                        let out_row = out_base + i * n;
+                        for p in 0..k {
+                            let mut acc = 0.0f32;
+                            let b_row = b_off + p * n;
+                            for j in 0..n {
+                                acc += og[out_row + j] * b.data[b_row + j];
                             }
+                            ga[a_off + i * k + p] += acc;
                         }
-                        if let Some(ref mut gb) = gb {
+                    }
+                }
+            }
+            // grad w.r.t. b: gb[p,j] = sum_i og[i,j] * a[i,p]  (a contiguous in p)
+            if let Some(ref mut gb) = gb {
+                for bt in 0..batch {
+                    let a_off = a_offsets[bt];
+                    let b_off = b_offsets[bt];
+                    let out_base = bt * m * n;
+                    for i in 0..m {
+                        let a_row = a_off + i * k;
+                        let out_row = out_base + i * n;
+                        for j in 0..n {
+                            let g = og[out_row + j];
                             for p in 0..k {
-                                gb[b_bt * k * n + p * n + j] += g * a.data[base_a + p];
+                                gb[b_off + p * n + j] += g * a.data[a_row + p];
                             }
                         }
                     }
@@ -795,7 +830,7 @@ pub fn softmax(t: &TensorHandle, dim: usize) -> TensorHandle {
             out_data[lin] = slice[d] * inv;
         }
     }
-    let out = Tensor::new(out_data.clone(), shape.clone(), t.requires_grad);
+    let out = Tensor::new(out_data, shape.clone(), t.requires_grad);
     if t.requires_grad {
         let out_rc = out.clone();
         let shape_c = shape.clone();
@@ -825,7 +860,7 @@ pub fn softmax(t: &TensorHandle, dim: usize) -> TensorHandle {
                         .zip(strides_c.iter())
                         .map(|(c, s)| c * s)
                         .sum::<usize>();
-                    y[d] = out_data[lin];
+                    y[d] = out_rc.data[lin];
                     gy[d] = og[lin];
                 }
                 let mut s = 0.0f32;
