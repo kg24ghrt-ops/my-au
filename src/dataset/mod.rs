@@ -213,20 +213,16 @@ impl SequenceBuilder {
 }
 
 /// Heuristic language detection based on Unicode script ranges.
+/// English-only model: Latin script => "en", otherwise None.
 fn detect_language(text: &str) -> Option<String> {
-    let mut burmese = 0u32;
     let mut latin = 0u32;
     for ch in text.chars() {
         let cp = ch as u32;
-        if (0x1000..=0x109F).contains(&cp) {
-            burmese += 1;
-        } else if (0x0041..=0x007A).contains(&cp) || (0x00C0..=0x00FF).contains(&cp) {
+        if (0x0041..=0x007A).contains(&cp) || (0x00C0..=0x00FF).contains(&cp) {
             latin += 1;
         }
     }
-    if burmese > latin && burmese > 0 {
-        Some("my".to_string())
-    } else if latin > 0 {
+    if latin > 0 {
         Some("en".to_string())
     } else {
         None
@@ -247,13 +243,12 @@ mod tests {
         let dir = std::env::temp_dir().join("pocketmind_m1_dataset_test");
         std::fs::create_dir_all(&dir).expect("create test dir");
         let path = dir.join("test.txt");
-        std::fs::write(&path, "hello world\nburmese \u{1000}\u{1014}\u{102d}")
-            .expect("write test file");
+        std::fs::write(&path, "hello world\nenglish text").expect("write test file");
 
         let loader = DatasetLoader::new(DatasetConfig::default());
         let doc = loader.load_file(&path).expect("load file");
-        assert_eq!(doc.text, "hello world\nburmese \u{1000}\u{1014}\u{102d}");
-        assert_eq!(doc.language, Some("en".to_string())); // Latin chars dominate
+        assert_eq!(doc.text, "hello world\nenglish text");
+        assert_eq!(doc.language, Some("en".to_string()));
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
@@ -351,10 +346,7 @@ mod tests {
     #[test]
     fn dataset_detect_language() {
         assert_eq!(detect_language("hello world"), Some("en".to_string()));
-        assert_eq!(
-            detect_language("\u{1000}\u{1014}\u{102d}"),
-            Some("my".to_string())
-        );
+        assert_eq!(detect_language("\u{1000}\u{1014}\u{102d}"), None); // Burmese not supported (English-only)
         assert_eq!(detect_language("123 !@#"), None);
     }
 }

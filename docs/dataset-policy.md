@@ -5,7 +5,7 @@
 - Every corpus must document its source and license.
 - No silent website scraping or large dataset downloads.
 - Local UTF-8 text files supported.
-- English public-domain text and properly licensed Burmese text only.
+- English (Latin script) public-domain or properly licensed text only.
 
 ## Dataset pipeline (implemented)
 
@@ -16,7 +16,7 @@ The `src/dataset/` module provides:
 - **Deduplication**: exact duplicate removal
 - **Length filtering**: configurable min/max document length
 - **Deterministic train/val split**: seeded RNG shuffle, no leakage
-- **Language detection**: heuristic based on Unicode script ranges (Burmese 0x1000-0x109F, Latin)
+- **Language detection**: heuristic based on Unicode script ranges (Latin script => "en"; English-only model)
 - **Sequence construction**: fixed-length next-token blocks from token IDs
 - **Statistics**: document counts, byte/char counts, duplicates removed, invalid records
 

@@ -249,27 +249,26 @@ pub fn cross_entropy(logits: &TensorHandle, targets: &TensorHandle) -> TensorHan
     let out = mean;
     if logits.requires_grad {
         let out_rc = out.clone();
-        let logits_data = logits.data.clone();
         let v_c = v;
         let n_t = n_targets;
         out.add_child(&logits);
         *out.backward.borrow_mut() = Some(Box::new(move || {
             let og = out_rc.grad_opt().unwrap()[0];
             let n = n_t as f32;
-            let mut g = vec![0.0f32; logits_data.len()];
+            let mut g = vec![0.0f32; logits.data.len()];
             for t_idx in 0..n_t {
                 let target = targets.data[t_idx] as usize;
                 let row_base = t_idx * v_c;
                 let mut max = f32::NEG_INFINITY;
                 for d in 0..v_c {
-                    if logits_data[row_base + d] > max {
-                        max = logits_data[row_base + d];
+                    if logits.data[row_base + d] > max {
+                        max = logits.data[row_base + d];
                     }
                 }
                 let mut sum_exp = 0.0f32;
                 let mut sm = vec![0.0f32; v_c];
                 for d in 0..v_c {
-                    let vv = (logits_data[row_base + d] - max).exp();
+                    let vv = (logits.data[row_base + d] - max).exp();
                     sm[d] = vv;
                     sum_exp += vv;
                 }

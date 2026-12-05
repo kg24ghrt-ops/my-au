@@ -2,16 +2,34 @@
 
 ## Model
 
-Decoder-only Transformer language model (1,180,672 parameters).
+Decoder-only Transformer language model (~1M parameters), **English language
+understanding only**, no safety alignment.
 
 - 4 transformer decoder blocks
 - d_model = 128, 4 attention heads, head_dim = 32
 - d_ff = 512, SwiGLU activation
 - RMSNorm (eps = 1e-5) before attention and before FFN, with residual connections
 - RoPE rotary position encoding (base 10000)
-- Causal self-attention (lower-triangular mask)
+- Causal self-attention (lower-triangular mask, standard multi-head attention)
 - Tied input/output embeddings (vocab 1024 x d_model)
 - Context length 2,048 (configurable)
+
+## Confirmed base architecture
+
+The M1 architecture follows the modern decoder-only recipe (RMSNorm pre-norm +
+RoPE + SwiGLU + tied embeddings + causal MHA + AdamW with gradient clipping).
+It was reviewed against current small-model design practice and confirmed as a
+sound, efficient base for ~1M-parameter English CPU training:
+
+- finite-difference gradcheck verifies every gradient path (Q/K/V/O, SwiGLU
+  gate/up, embedding, tied output head);
+- training loss reduces deterministically on synthetic batches;
+- parameter count (~1,180,672 at vocab 1024) is independent of max_context.
+
+Grouped-query attention was considered for KV-cache savings but rejected for
+M1: at this scale standard multi-head attention is simpler, fully validated, and
+sufficiently efficient on CPU. The architecture is intentionally not changed
+unless a demonstrated, measured improvement appears.
 
 ## Parameter count (1,180,672)
 

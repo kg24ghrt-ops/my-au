@@ -1,8 +1,8 @@
-//! Byte-level BPE tokenizer for English and Burmese.
+//! Byte-level BPE tokenizer for English.
 //!
-//! Operates on raw UTF-8 bytes so Burmese combining characters and all Unicode
-//! are preserved natively. Every byte value is its own token, guaranteeing
-//! perfect round trips; merge tokens encode common byte pairs for efficiency.
+//! Operates on raw UTF-8 bytes so all Unicode is preserved natively. Every byte
+//! value is its own token, guaranteeing perfect round trips; merge tokens encode
+//! common byte pairs for efficiency.
 //!
 //! The BPE merge table maps pairs of token IDs to merge ranks. After merging two
 //! tokens into a new token, the new token can participate in further merges,
@@ -74,7 +74,7 @@ impl Tokenizer {
             byte_id_table[byte as usize] = id;
         }
 
-        // Deterministic seed corpus (English + Burmese) to learn common merges.
+        // Deterministic seed corpus (English) to learn common merges.
         let seed: &[&str] = &[
             "the ",
             " and ",
@@ -101,13 +101,6 @@ impl Tokenizer {
             "o ",
             "n ",
             "r ",
-            "\u{1000}\u{100a}\u{1014}\u{102d}", // Burmese: Myanmar
-            "\u{102c}\u{102d}\u{102c}",         // Burmese vowel signs
-            "\u{1015}\u{102d}",                 // Burmese consonant
-            "\u{1004}\u{102d}",
-            "\u{102d}",
-            " Myanmar ",
-            " English ",
             "hello world\n",
             "good morning\n",
         ];
@@ -342,9 +335,9 @@ mod tests {
     }
 
     #[test]
-    fn round_trip_burmese() {
+    fn round_trip_english_punctuation() {
         let t = Tokenizer::new();
-        let text = "မြန်မာဘာသာ \u{1000}\u{102d}\u{101a}\u{102d}\u{102c} preserving combining chars";
+        let text = "Don't stop believing. (It works.) \"Yes\" — done.";
         let ids = t.encode(text);
         let back = t.decode(&ids);
         assert_eq!(back, text);
@@ -353,7 +346,7 @@ mod tests {
     #[test]
     fn round_trip_mixed() {
         let t = Tokenizer::new();
-        let text = "English \u{1000}\u{1014}\u{102d} Myanmar mixed \u{102c}\u{102d} test 2024";
+        let text = "English text mixed with numbers 2024 and symbols!@#";
         let ids = t.encode(text);
         let back = t.decode(&ids);
         assert_eq!(back, text);
@@ -369,8 +362,6 @@ mod tests {
             "\t",
             "1234567890",
             "!@#$%^&*()",
-            "\u{1000}",  // rare Burmese
-            "\u{103a}",  // combining mark
             "\u{e0001}", // rare unicode (round-trips as bytes)
         ] {
             let ids = t.encode(text);
@@ -382,7 +373,7 @@ mod tests {
     #[test]
     fn encode_deterministic() {
         let t = Tokenizer::new();
-        let text = "hello burmese \u{1000}\u{1014} test";
+        let text = "hello world test";
         let a = t.encode(text);
         let b = t.encode(text);
         assert_eq!(a, b);
@@ -397,18 +388,9 @@ mod tests {
     }
 
     #[test]
-    fn burmese_efficiency_measured() {
+    fn english_efficiency_measured() {
         let t = Tokenizer::new();
-        let burmese = "မြန်မာဘာသာအသာဝိုင်းစာပေးချικά";
-        let ids = t.encode(burmese);
-        let bytes = burmese.len();
-        eprintln!(
-            "[test] Burmese: {} bytes -> {} tokens (ratio {:.2})",
-            bytes,
-            ids.len(),
-            bytes as f64 / ids.len().max(1) as f64
-        );
-        let english = "Myanmar is a country in Southeast Asia.";
+        let english = "The quick brown fox jumps over the lazy dog.";
         let ids = t.encode(english);
         let bytes = english.len();
         eprintln!(
@@ -417,6 +399,8 @@ mod tests {
             ids.len(),
             bytes as f64 / ids.len().max(1) as f64
         );
+        let back = t.decode(&ids);
+        assert_eq!(back, english);
     }
 
     #[test]
@@ -439,7 +423,7 @@ mod tests {
     #[test]
     fn save_load_consistency() {
         let t = Tokenizer::new();
-        let text = "hello burmese \u{1000}\u{1014} test 2024!";
+        let text = "hello world test 2024!";
         let ids_before = t.encode(text);
 
         let path = std::env::temp_dir().join("pocketmind_m1_tokenizer_test.json");
@@ -460,7 +444,7 @@ mod tests {
     fn repeated_construction_identical() {
         let t1 = Tokenizer::new();
         let t2 = Tokenizer::new();
-        let text = "deterministic test \u{1000}\u{1014}";
+        let text = "deterministic test";
         assert_eq!(t1.encode(text), t2.encode(text));
         assert_eq!(t1.vocab_size(), t2.vocab_size());
     }

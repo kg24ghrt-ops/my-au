@@ -231,14 +231,12 @@ macro_rules! binop {
                 let bf = bf.unwrap_or_default();
                 let a_strides = strides_of(&a.shape);
                 let b_strides = strides_of(&b.shape);
-                let a_data = a.data.clone();
-                let b_data = b.data.clone();
                 out.add_child(&a);
                 out.add_child(&b);
                 *out.backward.borrow_mut() = Some(Box::new(move || {
                     let og = out_rc.grad_opt().unwrap();
                     if a.requires_grad {
-                        let mut g = vec![0.0f32; a_data.len()];
+                        let mut g = vec![0.0f32; a.data.len()];
                         for o_idx in 0..og.len() {
                             let mut coords = vec![0usize; out_shape.len()];
                             let mut rem = o_idx;
@@ -275,12 +273,12 @@ macro_rules! binop {
                                     bi += *c * b_strides[ti];
                                 }
                             }
-                            g[ai] += $da(&og[o_idx], &b_data[bi]);
+                            g[ai] += $da(&og[o_idx], &b.data[bi]);
                         }
                         accum_grad(&a, g);
                     }
                     if b.requires_grad {
-                        let mut g = vec![0.0f32; b_data.len()];
+                        let mut g = vec![0.0f32; b.data.len()];
                         for o_idx in 0..og.len() {
                             let mut coords = vec![0usize; out_shape.len()];
                             let mut rem = o_idx;
@@ -317,7 +315,7 @@ macro_rules! binop {
                             if !valid {
                                 continue;
                             }
-                            g[bi] += $db(&a_data[ai], &og[o_idx]);
+                            g[bi] += $db(&a.data[ai], &og[o_idx]);
                         }
                         accum_grad(&b, g);
                     }
@@ -347,13 +345,11 @@ pub fn neg(t: &TensorHandle) -> TensorHandle {
     let out = Tensor::new(data, t.shape.clone(), t.requires_grad);
     if t.requires_grad {
         let out_rc = out.clone();
-        let t_data = t.data.clone();
         out.add_child(&t);
         *out.backward.borrow_mut() = Some(Box::new(move || {
             let og = out_rc.grad_opt().unwrap();
             let g: Vec<f32> = og.iter().map(|&x| -x).collect();
             accum_grad(&t, g);
-            let _ = t_data;
         }));
     }
     out
@@ -369,14 +365,12 @@ pub fn div_scalar(t: &TensorHandle, s: f32) -> TensorHandle {
     let out = Tensor::new(data, t.shape.clone(), t.requires_grad);
     if t.requires_grad {
         let out_rc = out.clone();
-        let t_data = t.data.clone();
         let s2 = s;
         out.add_child(&t);
         *out.backward.borrow_mut() = Some(Box::new(move || {
             let og = out_rc.grad_opt().unwrap();
             let g: Vec<f32> = og.iter().map(|&x| x / s2).collect();
             accum_grad(&t, g);
-            let _ = t_data;
         }));
     }
     out
@@ -564,8 +558,6 @@ pub fn matmul(a: &TensorHandle, b: &TensorHandle) -> TensorHandle {
     let out = Tensor::new(data, out_shape.clone(), requires_grad);
     if requires_grad {
         let out_rc = out.clone();
-        let a_data = a.data.clone();
-        let b_data = b.data.clone();
         let a_batch = a_batch.to_vec();
         let b_batch = b_batch.to_vec();
         let a_batch_strides = strides_of(&a_batch[..]);
@@ -575,12 +567,12 @@ pub fn matmul(a: &TensorHandle, b: &TensorHandle) -> TensorHandle {
         *out.backward.borrow_mut() = Some(Box::new(move || {
             let og = out_rc.grad_opt().unwrap();
             let mut ga = if a.requires_grad {
-                Some(vec![0.0f32; a_data.len()])
+                Some(vec![0.0f32; a.data.len()])
             } else {
                 None
             };
             let mut gb = if b.requires_grad {
-                Some(vec![0.0f32; b_data.len()])
+                Some(vec![0.0f32; b.data.len()])
             } else {
                 None
             };
@@ -615,12 +607,12 @@ pub fn matmul(a: &TensorHandle, b: &TensorHandle) -> TensorHandle {
                         let g = og[base_o + j];
                         if let Some(ref mut ga) = ga {
                             for p in 0..k {
-                                ga[base_a + p] += g * b_data[b_bt * k * n + p * n + j];
+                                ga[base_a + p] += g * b.data[b_bt * k * n + p * n + j];
                             }
                         }
                         if let Some(ref mut gb) = gb {
                             for p in 0..k {
-                                gb[b_bt * k * n + p * n + j] += g * a_data[base_a + p];
+                                gb[b_bt * k * n + p * n + j] += g * a.data[base_a + p];
                             }
                         }
                     }
@@ -806,7 +798,6 @@ pub fn softmax(t: &TensorHandle, dim: usize) -> TensorHandle {
     let out = Tensor::new(out_data.clone(), shape.clone(), t.requires_grad);
     if t.requires_grad {
         let out_rc = out.clone();
-        let t_data = t.data.clone();
         let shape_c = shape.clone();
         let strides_c = strides;
         let dim_c = dim;
@@ -817,7 +808,7 @@ pub fn softmax(t: &TensorHandle, dim: usize) -> TensorHandle {
             let non_dim: Vec<usize> = (0..shape_c.len()).filter(|&i| i != dim).collect();
             let non_dim_numel: usize = non_dim.iter().map(|&i| shape_c[i]).product();
             let mut coords = vec![0usize; shape_c.len()];
-            let mut g = vec![0.0f32; t_data.len()];
+            let mut g = vec![0.0f32; t.data.len()];
             for si in 0..non_dim_numel {
                 let mut rem = si;
                 for &i in non_dim.iter().rev() {
@@ -874,12 +865,11 @@ pub fn gelu(t: &TensorHandle) -> TensorHandle {
     let out = Tensor::new(data, t.shape.clone(), t.requires_grad);
     if t.requires_grad {
         let out_rc = out.clone();
-        let t_data = t.data.clone();
         out.add_child(&t);
         *out.backward.borrow_mut() = Some(Box::new(move || {
             let og = out_rc.grad_opt().unwrap();
-            let mut g = vec![0.0f32; t_data.len()];
-            for (i, &x) in t_data.iter().enumerate() {
+            let mut g = vec![0.0f32; t.data.len()];
+            for (i, &x) in t.data.iter().enumerate() {
                 let inner = (2.0f32 / std::f32::consts::PI).sqrt() * (x + 0.044715 * x.powi(3));
                 let tanh_inner = inner.tanh();
                 let dt = (2.0f32 / std::f32::consts::PI).sqrt() * (1.0 + 3.0 * 0.044715 * x * x);
@@ -899,12 +889,11 @@ pub fn silu(t: &TensorHandle) -> TensorHandle {
     let out = Tensor::new(data, t.shape.clone(), t.requires_grad);
     if t.requires_grad {
         let out_rc = out.clone();
-        let t_data = t.data.clone();
         out.add_child(&t);
         *out.backward.borrow_mut() = Some(Box::new(move || {
             let og = out_rc.grad_opt().unwrap();
-            let mut g = vec![0.0f32; t_data.len()];
-            for (i, &x) in t_data.iter().enumerate() {
+            let mut g = vec![0.0f32; t.data.len()];
+            for (i, &x) in t.data.iter().enumerate() {
                 let s = 1.0 / (1.0 + (-x).exp());
                 g[i] = og[i] * s * (1.0 + x * (1.0 - s));
             }
@@ -971,8 +960,6 @@ pub fn rmsnorm(t: &TensorHandle, weight: &TensorHandle, eps: f32, dim: usize) ->
     let out = Tensor::new(out_data.clone(), shape.clone(), requires_grad);
     if requires_grad {
         let out_rc = out.clone();
-        let t_data = t.data.clone();
-        let w_data = weight.data.clone();
         let shape_c = shape.clone();
         let strides_c = strides;
         let dim_c = dim;
@@ -986,8 +973,8 @@ pub fn rmsnorm(t: &TensorHandle, weight: &TensorHandle, eps: f32, dim: usize) ->
             let non_dim: Vec<usize> = (0..shape_c.len()).filter(|&i| i != dim).collect();
             let non_dim_numel: usize = non_dim.iter().map(|&i| shape_c[i]).product();
             let mut coords = vec![0usize; shape_c.len()];
-            let mut g = vec![0.0f32; t_data.len()];
-            let mut gw = vec![0.0f32; w_data.len()];
+            let mut g = vec![0.0f32; t.data.len()];
+            let mut gw = vec![0.0f32; weight.data.len()];
             for si in 0..non_dim_numel {
                 let mut rem = si;
                 for &i in non_dim.iter().rev() {
@@ -1005,7 +992,7 @@ pub fn rmsnorm(t: &TensorHandle, weight: &TensorHandle, eps: f32, dim: usize) ->
                         .zip(strides_c.iter())
                         .map(|(c, s)| c * s)
                         .sum::<usize>();
-                    xs[d] = t_data[lin];
+                    xs[d] = t.data[lin];
                     gos[d] = og[lin];
                     sq += xs[d] * xs[d];
                 }
@@ -1013,7 +1000,7 @@ pub fn rmsnorm(t: &TensorHandle, weight: &TensorHandle, eps: f32, dim: usize) ->
                 let denom = (var + eps).sqrt();
                 let mut weighted_sum = 0.0f32;
                 for d in 0..shape_c[dim] {
-                    weighted_sum += gos[d] * w_data[d] * xs[d];
+                    weighted_sum += gos[d] * weight.data[d] * xs[d];
                 }
                 for d in 0..shape_c[dim] {
                     let mut idx = coords.clone();
@@ -1023,7 +1010,7 @@ pub fn rmsnorm(t: &TensorHandle, weight: &TensorHandle, eps: f32, dim: usize) ->
                         .zip(strides_c.iter())
                         .map(|(c, s)| c * s)
                         .sum::<usize>();
-                    g[lin] += gos[d] * w_data[d] / denom
+                    g[lin] += gos[d] * weight.data[d] / denom
                         - (xs[d] / (denom.powi(3) * shape_c[dim] as f32)) * weighted_sum;
                 }
                 for d in 0..shape_c[dim] {

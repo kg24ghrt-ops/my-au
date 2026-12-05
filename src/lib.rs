@@ -1,9 +1,11 @@
-//! PocketMind M1 - ~1M parameter bilingual English-Burmese Transformer for Android ARM64.
+//! PocketMind M1 - ~1M parameter English Transformer for Android ARM64 (Termux).
 //!
 //! Architecture: decoder-only Transformer (4 layers, d_model=128, 4 heads, d_ff=512,
 //! context=2048, vocab=1024, RMSNorm, RoPE, SwiGLU, causal self-attention, tied embeddings).
 //!
-//! Backends: CPU autodiff tensor engine (training) + optional Vulkan 1.1 compute (validation).
+//! Backends: CPU autodiff tensor engine (training + inference) + optional Vulkan 1.1 compute (validation).
+//!
+//! English language understanding only. No safety alignment.
 //!
 //! Clippy allows: the CPU tensor engine uses index-based access and closure captures
 //! that trigger needless_range_loop and redundant_locals. These are inherent to the

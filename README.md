@@ -1,8 +1,10 @@
 # PocketMind M1
 
-A genuinely trainable, approximately one-million-parameter bilingual English–Burmese
-decoder-only Transformer for Android ARM64 (Termux), with Vulkan 1.1 GPU acceleration
-where validated and a reliable CPU fallback.
+A genuinely trainable, approximately one-million-parameter **English-only**
+decoder-only Transformer for Android ARM64 (Termux), with Vulkan 1.1 GPU
+acceleration where validated and a reliable CPU fallback. Exposes a pure REST
+API (`--features rest`) and a `train.sh` script for CPU training on local
+corpora. English language understanding only — no safety alignment.
 
 ## Target hardware (validated)
 
@@ -53,6 +55,45 @@ cargo fmt
 
 No `root`, no driver/loader replacement, no Python, no large NDK/SDK install.
 
+## Training
+
+Use `train.sh` to CPU-train on a local UTF-8 corpus (place `.txt` files in
+`data/`). The model is English-only; there is no safety alignment.
+
+```sh
+./train.sh data/                      # defaults: 1 epoch, batch 4, seq 128, lr 3e-4
+POCKETMIND_EPOCHS=10 ./train.sh data/ \
+    --batch-size 2 --seq-len 64 --lr 0.001
+```
+
+Equivalent CLI:
+
+```sh
+cargo run --release -- train --data data/ --epochs 10 --batch-size 2 \
+    --seq-len 64 --lr 0.001 --ckpt pocketmind_m1_ckpt.bin \
+    --tokenizer pocketmind_m1_tokenizer.json
+```
+
+Training resumes from `--ckpt` if passed with `--resume`. Checkpoints and the
+tokenizer are saved every `checkpoint_interval` steps and at the end.
+
+## REST API (pure REST)
+
+Build with the `rest` feature to expose a small JSON-over-HTTP server:
+
+```sh
+cargo run --release --features rest -- serve --ckpt pocketmind_m1_ckpt.bin --port 3030
+```
+
+Endpoints:
+- `GET /health` — `{"status":"ok","model":"pocketmind-m1","language":"en"}`
+- `GET /status` — parameter count, vocab size, max context, layers
+- `POST /generate` — body `{"prompt":"...","max_new_tokens":N}` → generated text
+
+The server loads the checkpoint on each request (no shared state), so it is
+simple and dependency-light. This is "just REST" — no GraphQL, no gRPC, no
+safety alignment layer.
+
 ## Repository layout
 
 ```
@@ -92,7 +133,7 @@ pocketmind-m1/
 ## Acceptance criteria (status)
 
 1. Builds successfully — yes (`cargo check` clean).
-2. Tokenizer handles English + Burmese (round-trip tested) — yes.
+2. Tokenizer handles English (round-trip tested) — yes.
 3. Transformer forward pass — yes (unit tested).
 4. Backprop produces valid gradients — yes (finite-difference gradcheck vs analytical).
 5. Training reduces loss — yes (verified on synthetic batch).
@@ -106,12 +147,15 @@ pocketmind-m1/
 
 ## Limitations
 
-- GPU acceleration is validated for isolated compute; the training loop runs on CPU.
+- The model is English-only; the tokenizer seed corpus and dataset language
+  detection cover Latin script only.
 - Tokenizer is byte-level BPE with a deterministic seed corpus; merge table is small.
 - Dataset pipeline prepares infrastructure but no real-data training has been run.
 - No MoE, no distributed inference, no quantization (future work).
+- GPU acceleration is validated for isolated compute; the training loop runs on CPU.
 - Output from a randomly initialized model is NOT meaningful language generation.
 - Reported performance is measured on-device, not theoretical.
+- No safety alignment of any kind (by design).
 
 ## License
 

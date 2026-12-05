@@ -21,6 +21,19 @@ num-traits = "0.2"
 rand = "0.8"
 unicode-normalization = "0.1"
 
+# Pure REST API server (feature-gated so the default build stays lightweight).
+[features]
+rest = ["dep:axum", "dep:tokio"]
+
+[dependencies.axum]
+version = "0.8"
+optional = true
+
+[dependencies.tokio]
+version = "1"
+features = ["rt-multi-thread", "macros"]
+optional = true
+
 [workspace]
 
 [profile.release]

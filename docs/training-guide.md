@@ -3,11 +3,49 @@
 ## Default configuration
 
 - FP32 reference training
+- English-only (byte-level BPE tokenizer, Latin-script corpus)
 - Batch size: 4, sequence length: 128
 - Learning rate: 0.0003 (AdamW)
 - Weight decay: 0.01, gradient clipping: 1.0
 - Backend: CPU (Vulkan validation-only)
-- max_context: 2,048
+- max_context: 2,048 (1,024 lower-memory option recommended for training)
+- No safety alignment
+
+## Running training
+
+The `train.sh` script CPU-trains on a local UTF-8 corpus (place `.txt` files in
+the data dir). Equivalent CLI is `cargo run --release -- train ...`.
+
+```sh
+./train.sh data/
+POCKETMIND_EPOCHS=10 POCKETMIND_BATCH_SIZE=2 ./train.sh data/ \
+    --seq-len 64 --lr 0.001
+```
+
+The training loop: zero grads → forward (embedding → 4 transformer blocks →
+RMSNorm → tied output head → cross-entropy) → backward (reverse-mode autograd)
+→ AdamW step with global-norm gradient clipping → record loss → checkpoint
+every `checkpoint_interval` steps. Checkpoints and the tokenizer are saved and
+resumable.
+
+## CPU training memory efficiency
+
+The pure-Rust reverse-mode autodiff engine (`src/backend/cpu/tensor.rs`,
+`ops.rs`) was optimized to capture `TensorHandle` (Rc) references in backward
+closures instead of cloning full input data vectors on every op. This removes
+redundant full-tensor copies, which matters most at long context (attention
+scores scale as seq_len²).
+
+## REST API
+
+A pure JSON-over-HTTP server is available behind the `rest` feature:
+
+```sh
+cargo run --release --features rest -- serve --ckpt pocketmind_m1_ckpt.bin --port 3030
+```
+
+Endpoints: `GET /health`, `GET /status`, `POST /generate`. Just REST — no
+GraphQL, no gRPC, no safety alignment layer.
 
 ## Configuration validation
 
