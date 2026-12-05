@@ -4,8 +4,11 @@
 # Usage: ./train.sh [data_dir] [extra cargo run args ...]
 #
 # Data service: place UTF-8 .txt corpora in <data_dir> (default: data/).
-# They are loaded, deduplicated, byte-level BPE tokenized (English only),
-# and used for next-token CPU training. No downloads, no safety alignment.
+# They are loaded, deduplicated, and used to train a byte-level BPE tokenizer
+# (English only, vocab=1024) on the actual corpus. The tokenizer is saved,
+# frozen, then used for training, validation, checkpointing, and inference.
+# Tokenizer efficiency (tokens/word, bytes/token) is reported. No downloads,
+# no safety alignment.
 #
 # Overrides via environment:
 #   POCKETMIND_CKPT, POCKETMIND_TOKENIZER, POCKETMIND_EPOCHS,

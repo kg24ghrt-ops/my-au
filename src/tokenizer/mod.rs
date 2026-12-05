@@ -10,7 +10,7 @@
 //! "ab" + byte [c] -> token "abc").
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 /// Target vocabulary size (byte tokens + merges + specials).
 const VOCAB_TARGET: usize = 1024;
@@ -74,65 +74,13 @@ impl Tokenizer {
             byte_id_table[byte as usize] = id;
         }
 
-        // Deterministic seed corpus (English) to learn common merges.
-        let seed: &[&str] = &[
-            "the ",
-            " and ",
-            " to ",
-            " of ",
-            " in ",
-            " is ",
-            " it ",
-            " you ",
-            " that ",
-            " for ",
-            " with ",
-            " as ",
-            " was ",
-            " on ",
-            " are ",
-            "\n",
-            " ",
-            "a ",
-            "i ",
-            "s ",
-            "t ",
-            "e ",
-            "o ",
-            "n ",
-            "r ",
-            "hello world\n",
-            "good morning\n",
-        ];
-
-        let merge_ranks_vec = learn_merges(seed, VOCAB_TARGET - vocab.len());
-        let merge_ranks: HashMap<(TokenId, TokenId), usize> = merge_ranks_vec.into_iter().collect();
-        let mut vocab2 = vocab.clone();
-        let mut token_to_id2 = token_to_id.clone();
-        // Sort merges by rank for deterministic vocab construction.
-        let mut sorted_merges: Vec<_> = merge_ranks.iter().collect();
-        sorted_merges.sort_by_key(|(_, rank)| *rank);
-        for ((id1, id2), _rank) in sorted_merges {
-            let b1 = &vocab2[*id1 as usize];
-            let b2 = &vocab2[*id2 as usize];
-            let mut merged = b1.clone();
-            merged.extend_from_slice(b2);
-            if token_to_id2.contains_key(&merged) {
-                continue;
-            }
-            let id = vocab2.len() as TokenId;
-            if id >= VOCAB_TARGET as TokenId {
-                break;
-            }
-            vocab2.push(merged.clone());
-            token_to_id2.insert(merged, id);
-        }
-
+        // No merges trained here. Call train_merges_from_texts() on the actual
+        // training corpus before using the tokenizer for training/inference.
         Self {
-            vocab: vocab2,
-            token_to_id: token_to_id2,
+            vocab,
+            token_to_id,
             byte_id_table,
-            merge_ranks,
+            merge_ranks: HashMap::new(),
             pad_id,
             unk_id,
             bos_id,
@@ -144,16 +92,124 @@ impl Tokenizer {
         self.vocab.len()
     }
 
-    /// Encode text into token IDs using iterative BPE merging.
-    pub fn encode(&self, text: &str) -> Vec<TokenId> {
-        let bytes = text.as_bytes();
+    /// Train BPE merge table on the actual training corpus (raw bytes per doc).
+    ///
+    /// Iterative BPE: start from one byte-token per byte, repeatedly merge the
+    /// most frequent adjacent pair across all documents, assign it a new token
+    /// id, and rewrite all sequences. Stops when `max_merges` merges are learned
+    /// or the vocab reaches `VOCAB_TARGET`. After this returns, the tokenizer is
+    /// "frozen" — do not call this again before training/inference.
+    pub fn train_merges_from_texts(&mut self, texts: &[Vec<u8>], max_merges: usize) {
+        if !self.merge_ranks.is_empty() {
+            // Already trained; do not double-train.
+            return;
+        }
+        let merges_to_learn = max_merges.min(VOCAB_TARGET.saturating_sub(self.vocab.len()));
+        if merges_to_learn == 0 {
+            return;
+        }
+
+        // Initial sequences: one byte-token per byte.
+        let mut sequences: Vec<Vec<TokenId>> = texts
+            .iter()
+            .map(|t| t.iter().map(|&b| self.byte_id_table[b as usize]).collect())
+            .collect();
+
+        let mut next_rank = 0usize;
+        for _ in 0..merges_to_learn {
+            // Count adjacent pairs across all sequences.
+            let mut pair_counts: HashMap<(TokenId, TokenId), usize> = HashMap::new();
+            for seq in &sequences {
+                for i in 0..seq.len().saturating_sub(1) {
+                    *pair_counts.entry((seq[i], seq[i + 1])).or_insert(0) += 1;
+                }
+            }
+            if pair_counts.is_empty() {
+                break;
+            }
+
+            // Most frequent pair; deterministic tie-break by pair id ascending.
+            let ((t1, t2), _) = pair_counts
+                .into_iter()
+                .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+                .expect("pair_counts non-empty");
+
+            // Build merged byte sequence.
+            let mut merged = self.vocab[t1 as usize].clone();
+            merged.extend_from_slice(&self.vocab[t2 as usize]);
+            if self.token_to_id.contains_key(&merged) {
+                // Pair already represented; skip to avoid infinite loop.
+                continue;
+            }
+
+            let new_id = self.vocab.len() as TokenId;
+            if new_id >= VOCAB_TARGET as TokenId {
+                break;
+            }
+
+            self.merge_ranks.insert((t1, t2), next_rank);
+            next_rank += 1;
+            self.vocab.push(merged.clone());
+            self.token_to_id.insert(merged, new_id);
+
+            // Rewrite all sequences: replace (t1, t2) -> new_id left-to-right.
+            for seq in &mut sequences {
+                let mut i = 0usize;
+                while i < seq.len().saturating_sub(1) {
+                    if seq[i] == t1 && seq[i + 1] == t2 {
+                        seq[i] = new_id;
+                        seq.remove(i + 1);
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Average tokens per word across the given texts (post-training tokenization).
+    pub fn avg_tokens_per_word(&self, texts: &[Vec<u8>]) -> f64 {
+        if texts.is_empty() {
+            return 0.0;
+        }
+        let mut total_tokens = 0usize;
+        let mut total_words = 0usize;
+        for t in texts {
+            let ids = self.encode_bytes(t);
+            total_tokens += ids.len();
+            // Word count = whitespace-delimited runs of non-whitespace.
+            let s = std::str::from_utf8(t).unwrap_or("");
+            total_words += s.split_whitespace().count().max(1);
+        }
+        if total_words == 0 {
+            return 0.0;
+        }
+        total_tokens as f64 / total_words as f64
+    }
+
+    /// Average bytes per token across the given texts (post-training tokenization).
+    pub fn avg_bytes_per_token(&self, texts: &[Vec<u8>]) -> f64 {
+        if texts.is_empty() {
+            return 0.0;
+        }
+        let mut total_bytes = 0usize;
+        let mut total_tokens = 0usize;
+        for t in texts {
+            total_bytes += t.len();
+            total_tokens += self.encode_bytes(t).len();
+        }
+        if total_tokens == 0 {
+            return 0.0;
+        }
+        total_bytes as f64 / total_tokens as f64
+    }
+
+    /// Encode raw bytes (already BPE-trained) into token IDs.
+    fn encode_bytes(&self, bytes: &[u8]) -> Vec<TokenId> {
         if bytes.is_empty() {
             return Vec::new();
         }
-        // Start with one token per byte.
         let mut tokens: Vec<TokenId> = bytes.iter().map(|&b| self.byte_id(b)).collect();
-
-        // Iterative BPE: repeatedly merge the adjacent pair with the lowest rank.
         loop {
             let mut best_rank = usize::MAX;
             let mut best_pos: Option<usize> = None;
@@ -186,6 +242,11 @@ impl Tokenizer {
             }
         }
         tokens
+    }
+
+    /// Encode text into token IDs using iterative BPE merging.
+    pub fn encode(&self, text: &str) -> Vec<TokenId> {
+        self.encode_bytes(text.as_bytes())
     }
 
     pub fn decode(&self, tokens: &[TokenId]) -> String {
@@ -286,28 +347,6 @@ impl Tokenizer {
     }
 }
 
-fn learn_merges(seed: &[&str], max_merges: usize) -> Vec<((TokenId, TokenId), usize)> {
-    let mut pair_counts: BTreeMap<(u8, u8), usize> = BTreeMap::new();
-    for s in seed {
-        let w = s.as_bytes();
-        for i in 0..w.len().saturating_sub(1) {
-            *pair_counts.entry((w[i], w[i + 1])).or_insert(0) += 1;
-        }
-    }
-    let mut pairs: Vec<((u8, u8), usize)> = pair_counts.into_iter().collect();
-    // Sort by count descending, then by byte pair ascending for deterministic tie-breaking.
-    pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    pairs
-        .into_iter()
-        .take(max_merges)
-        .enumerate()
-        .map(|(rank, ((b1, b2), _))| {
-            // Map byte pair to initial token IDs (byte tokens are at IDs 4..=259)
-            (((b1 as TokenId) + 4, (b2 as TokenId) + 4), rank)
-        })
-        .collect()
-}
-
 impl Default for Tokenizer {
     fn default() -> Self {
         Self::new()
@@ -389,7 +428,13 @@ mod tests {
 
     #[test]
     fn english_efficiency_measured() {
-        let t = Tokenizer::new();
+        let mut t = Tokenizer::new();
+        let corpus: Vec<Vec<u8>> = vec![
+            b"The quick brown fox jumps over the lazy dog.".to_vec(),
+            b"Hello world! This is a test of English language understanding.".to_vec(),
+            b"To be or not to be, that is the question.".to_vec(),
+        ];
+        t.train_merges_from_texts(&corpus, 500);
         let english = "The quick brown fox jumps over the lazy dog.";
         let ids = t.encode(english);
         let bytes = english.len();
@@ -405,8 +450,9 @@ mod tests {
 
     #[test]
     fn iterative_bpe_merges_longer_tokens() {
-        let t = Tokenizer::new();
-        // "hello" should potentially be merged into multi-byte tokens
+        let mut t = Tokenizer::new();
+        let corpus: Vec<Vec<u8>> = vec![b"hellohellohello".to_vec()];
+        t.train_merges_from_texts(&corpus, 500);
         let text = "hellohellohello";
         let ids = t.encode(text);
         // With iterative BPE, repeated patterns should produce fewer tokens than bytes
@@ -418,6 +464,56 @@ mod tests {
         );
         let back = t.decode(&ids);
         assert_eq!(back, text);
+    }
+
+    #[test]
+    fn train_merges_from_corpus_expands_vocab() {
+        let mut t = Tokenizer::new();
+        let before = t.vocab_size();
+        let corpus: Vec<Vec<u8>> = vec![
+            b"the quick brown fox".to_vec(),
+            b"the lazy dog jumps".to_vec(),
+            b"quick brown fox jumps".to_vec(),
+        ];
+        t.train_merges_from_texts(&corpus, 100);
+        let after = t.vocab_size();
+        assert!(
+            after > before,
+            "vocab should grow from {} to {}",
+            before,
+            after
+        );
+        assert!(
+            after <= VOCAB_TARGET,
+            "vocab should not exceed target {}",
+            VOCAB_TARGET
+        );
+    }
+
+    #[test]
+    fn train_merges_respects_vocab_target() {
+        let mut t = Tokenizer::new();
+        let corpus: Vec<Vec<u8>> = vec![b"ab".to_vec(); 2000];
+        t.train_merges_from_texts(&corpus, 100000);
+        assert!(t.vocab_size() <= VOCAB_TARGET);
+    }
+
+    #[test]
+    fn efficiency_stats_computed() {
+        let mut t = Tokenizer::new();
+        let corpus: Vec<Vec<u8>> = vec![
+            b"The quick brown fox jumps over the lazy dog.".to_vec(),
+            b"Hello world test sentence here.".to_vec(),
+        ];
+        t.train_merges_from_texts(&corpus, 200);
+        let atw = t.avg_tokens_per_word(&corpus);
+        let abpt = t.avg_bytes_per_token(&corpus);
+        eprintln!(
+            "[test] avg_tokens_per_word={:.2} avg_bytes_per_token={:.2}",
+            atw, abpt
+        );
+        assert!(atw > 0.0);
+        assert!(abpt > 0.0);
     }
 
     #[test]

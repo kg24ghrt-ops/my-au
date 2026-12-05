@@ -148,14 +148,6 @@ fn train_cli(args: &[String]) {
         }
     }
 
-    // Tokenizer: English-only byte-level BPE. Load if present, else train a fresh deterministic one.
-    let tokenizer = if tok_path.exists() {
-        Tokenizer::load(&tok_path).expect("load tokenizer")
-    } else {
-        Tokenizer::new()
-    };
-    let vocab_size = tokenizer.vocab_size();
-
     // Data service: local UTF-8 .txt corpora, English only, deduplicated.
     let loader = dataset::DatasetLoader::new(DatasetConfig::default());
     let result = loader.load_directory(&data_dir).unwrap_or_else(|e| {
@@ -167,6 +159,43 @@ fn train_cli(args: &[String]) {
         std::process::exit(1);
     }
 
+    // Collect raw bytes of every document for tokenizer training.
+    let corpus_bytes: Vec<Vec<u8>> = result
+        .documents
+        .iter()
+        .map(|d| d.text.as_bytes().to_vec())
+        .collect();
+
+    // Tokenizer: English-only byte-level BPE.
+    // Train BPE merges on the actual training corpus, save, freeze, then use
+    // this exact tokenizer for training, validation, checkpointing, inference.
+    let tokenizer = if tok_path.exists() {
+        Tokenizer::load(&tok_path).expect("load tokenizer")
+    } else {
+        let mut t = Tokenizer::new();
+        t.train_merges_from_texts(&corpus_bytes, 764);
+        eprintln!(
+            "[pocketmind] trained tokenizer vocab={} on {} documents",
+            t.vocab_size(),
+            corpus_bytes.len()
+        );
+        t
+    };
+    let vocab_size = tokenizer.vocab_size();
+
+    // Save (or re-save) the frozen tokenizer so inference/checkpointing use the
+    // identical merge table.
+    tokenizer.save(&tok_path).expect("save tokenizer");
+
+    // Efficiency metrics on the training corpus.
+    let atw = tokenizer.avg_tokens_per_word(&corpus_bytes);
+    let abpt = tokenizer.avg_bytes_per_token(&corpus_bytes);
+    eprintln!(
+        "[pocketmind] tokenizer efficiency: {:.2} tokens/word, {:.2} bytes/token",
+        atw, abpt
+    );
+
+    // Encode all documents with the frozen tokenizer.
     let mut all_tokens: Vec<u32> = Vec::new();
     for doc in &result.documents {
         let ids = tokenizer.encode(&doc.text);
