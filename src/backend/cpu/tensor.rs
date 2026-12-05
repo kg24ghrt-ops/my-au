@@ -185,7 +185,11 @@ pub(crate) fn accum_grad(t: &TensorHandle, g: Vec<f32>) {
     }
 }
 
-/// Binary op backward skeleton: clones inputs so closures own their data.
+/// Binary op backward skeleton.
+///
+/// Reuses a single `coords` buffer across all output elements (no per-element
+/// allocation) and takes a linear-index fast path when both inputs have
+/// identical, contiguous shapes — the common `add`/`mul` case.
 macro_rules! binop {
     ($name:ident, $forward:expr, $da:expr, $db:expr) => {
         pub fn $name(a: &TensorHandle, b: &TensorHandle) -> TensorHandle {
@@ -195,129 +199,167 @@ macro_rules! binop {
             let bf = broadcast_factors(&b.shape, &a.shape);
             let out_shape = broadcast_shape(&a.shape, &b.shape)
                 .expect(concat!(stringify!($name), ": incompatible shapes"));
-            let mut data = vec![0.0f32; out_shape.iter().product()];
+            let n_out = out_shape.iter().product();
+            let mut data = vec![0.0f32; n_out];
             let a_pad = out_shape.len().saturating_sub(a.shape.len());
             let b_pad = out_shape.len().saturating_sub(b.shape.len());
             let a_strides = strides_of(&a.shape);
             let b_strides = strides_of(&b.shape);
-            for o_idx in 0..data.len() {
-                let mut coords = vec![0usize; out_shape.len()];
-                let mut rem = o_idx;
-                for i in (0..out_shape.len()).rev() {
-                    coords[i] = rem % out_shape[i];
-                    rem /= out_shape[i];
+            // Reusable coordinate buffer shared with the backward closure via RefCell
+            // (backward is `dyn Fn()`, so captured locals can't be mutated directly).
+            let coords = std::cell::RefCell::new(vec![0usize; out_shape.len()]);
+
+            // Fast path: identical contiguous shapes -> pure linear indexing.
+            let mut a_contig = true;
+            let mut acc = 1usize;
+            for i in (0..a.shape.len()).rev() {
+                if a_strides[i] != acc {
+                    a_contig = false;
+                    break;
                 }
-                let mut ai = 0usize;
-                let mut bi = 0usize;
-                for (i, c) in coords.iter().enumerate() {
-                    if i >= a_pad {
-                        let ti = i - a_pad;
-                        if af.as_ref().map(|f| f[i]).unwrap_or(1) == 1 {
-                            ai += *c * a_strides[ti];
-                        }
-                    }
-                    if i >= b_pad {
-                        let ti = i - b_pad;
-                        if bf.as_ref().map(|f| f[i]).unwrap_or(1) == 1 {
-                            bi += *c * b_strides[ti];
-                        }
-                    }
-                }
-                data[o_idx] = $forward(&a.data[ai], &b.data[bi]);
+                acc *= a.shape[i];
             }
+            let mut b_contig = true;
+            let mut acc = 1usize;
+            for i in (0..b.shape.len()).rev() {
+                if b_strides[i] != acc {
+                    b_contig = false;
+                    break;
+                }
+                acc *= b.shape[i];
+            }
+            let fast = a.shape == b.shape && a.shape == out_shape && a_contig && b_contig;
+
+            if fast {
+                for o_idx in 0..n_out {
+                    data[o_idx] = $forward(&a.data[o_idx], &b.data[o_idx]);
+                }
+            } else {
+                for o_idx in 0..n_out {
+                    let mut rem = o_idx;
+                    {
+                        let mut c = coords.borrow_mut();
+                        for i in (0..out_shape.len()).rev() {
+                            c[i] = rem % out_shape[i];
+                            rem /= out_shape[i];
+                        }
+                    }
+                    let mut ai = 0usize;
+                    let mut bi = 0usize;
+                    let cr = coords.borrow();
+                    for (i, c) in cr.iter().enumerate() {
+                        if i >= a_pad {
+                            let ti = i - a_pad;
+                            if af.as_ref().map(|f| f[i]).unwrap_or(1) == 1 {
+                                ai += *c * a_strides[ti];
+                            }
+                        }
+                        if i >= b_pad {
+                            let ti = i - b_pad;
+                            if bf.as_ref().map(|f| f[i]).unwrap_or(1) == 1 {
+                                bi += *c * b_strides[ti];
+                            }
+                        }
+                    }
+                    data[o_idx] = $forward(&a.data[ai], &b.data[bi]);
+                }
+            }
+
             let requires_grad = a.requires_grad || b.requires_grad;
             let out = Tensor::new(data, out_shape.clone(), requires_grad);
             if requires_grad {
                 let out_rc = out.clone();
                 let af = af.unwrap_or_default();
                 let bf = bf.unwrap_or_default();
-                let a_strides = strides_of(&a.shape);
-                let b_strides = strides_of(&b.shape);
                 out.add_child(&a);
                 out.add_child(&b);
                 *out.backward.borrow_mut() = Some(Box::new(move || {
                     let og = out_rc.grad_opt().unwrap();
                     if a.requires_grad {
                         let mut g = vec![0.0f32; a.data.len()];
-                        for o_idx in 0..og.len() {
-                            let mut coords = vec![0usize; out_shape.len()];
-                            let mut rem = o_idx;
-                            for i in (0..out_shape.len()).rev() {
-                                coords[i] = rem % out_shape[i];
-                                rem /= out_shape[i];
+                        if fast {
+                            for o_idx in 0..og.len() {
+                                g[o_idx] += $da(&og[o_idx], &b.data[o_idx]);
                             }
-                            let mut ai = 0usize;
-                            let mut bi = 0usize;
-                            let mut valid = true;
-                            for (i, c) in coords.iter().enumerate() {
-                                if i < a_pad {
-                                    continue;
-                                }
-                                let ti = i - a_pad;
-                                if af.get(i).copied().unwrap_or(1) > 1 {
-                                    if *c != 0 {
-                                        valid = false;
-                                        break;
+                        } else {
+                            for o_idx in 0..og.len() {
+                                let mut rem = o_idx;
+                                {
+                                    let mut c = coords.borrow_mut();
+                                    for i in (0..out_shape.len()).rev() {
+                                        c[i] = rem % out_shape[i];
+                                        rem /= out_shape[i];
                                     }
-                                } else {
-                                    ai += *c * a_strides[ti];
+                                }
+                                let mut ai = 0usize;
+                                let mut valid = true;
+                                let cr = coords.borrow();
+                                for (i, c) in cr.iter().enumerate() {
+                                    if i < a_pad {
+                                        continue;
+                                    }
+                                    let ti = i - a_pad;
+                                    if af.get(i).copied().unwrap_or(1) > 1 {
+                                        if *c != 0 {
+                                            valid = false;
+                                            break;
+                                        }
+                                    } else {
+                                        ai += *c * a_strides[ti];
+                                    }
+                                }
+                                drop(cr);
+                                if valid {
+                                    g[ai] += $da(
+                                        &og[o_idx],
+                                        &b.data[bi_for(&bf, &b_strides, b_pad, &coords.borrow())],
+                                    );
                                 }
                             }
-                            if !valid {
-                                continue;
-                            }
-                            for (i, c) in coords.iter().enumerate() {
-                                if i < b_pad {
-                                    continue;
-                                }
-                                let ti = i - b_pad;
-                                if bf.get(i).copied().unwrap_or(1) == 1 {
-                                    bi += *c * b_strides[ti];
-                                }
-                            }
-                            g[ai] += $da(&og[o_idx], &b.data[bi]);
                         }
                         accum_grad(&a, g);
                     }
                     if b.requires_grad {
                         let mut g = vec![0.0f32; b.data.len()];
-                        for o_idx in 0..og.len() {
-                            let mut coords = vec![0usize; out_shape.len()];
-                            let mut rem = o_idx;
-                            for i in (0..out_shape.len()).rev() {
-                                coords[i] = rem % out_shape[i];
-                                rem /= out_shape[i];
+                        if fast {
+                            for o_idx in 0..og.len() {
+                                g[o_idx] += $db(&a.data[o_idx], &og[o_idx]);
                             }
-                            let mut ai = 0usize;
-                            let mut bi = 0usize;
-                            let mut valid = true;
-                            for (i, c) in coords.iter().enumerate() {
-                                if i < a_pad {
-                                    continue;
-                                }
-                                let ti = i - a_pad;
-                                if af.get(i).copied().unwrap_or(1) == 1 {
-                                    ai += *c * a_strides[ti];
-                                }
-                            }
-                            for (i, c) in coords.iter().enumerate() {
-                                if i < b_pad {
-                                    continue;
-                                }
-                                let ti = i - b_pad;
-                                if bf.get(i).copied().unwrap_or(1) > 1 {
-                                    if *c != 0 {
-                                        valid = false;
-                                        break;
+                        } else {
+                            for o_idx in 0..og.len() {
+                                let mut rem = o_idx;
+                                {
+                                    let mut c = coords.borrow_mut();
+                                    for i in (0..out_shape.len()).rev() {
+                                        c[i] = rem % out_shape[i];
+                                        rem /= out_shape[i];
                                     }
-                                } else {
-                                    bi += *c * b_strides[ti];
+                                }
+                                let mut bi = 0usize;
+                                let mut valid = true;
+                                let cr = coords.borrow();
+                                for (i, c) in cr.iter().enumerate() {
+                                    if i < b_pad {
+                                        continue;
+                                    }
+                                    let ti = i - b_pad;
+                                    if bf.get(i).copied().unwrap_or(1) > 1 {
+                                        if *c != 0 {
+                                            valid = false;
+                                            break;
+                                        }
+                                    } else {
+                                        bi += *c * b_strides[ti];
+                                    }
+                                }
+                                drop(cr);
+                                if valid {
+                                    g[bi] += $db(
+                                        &a.data[ai_for(&af, &a_strides, a_pad, &coords.borrow())],
+                                        &og[o_idx],
+                                    );
                                 }
                             }
-                            if !valid {
-                                continue;
-                            }
-                            g[bi] += $db(&a.data[ai], &og[o_idx]);
                         }
                         accum_grad(&b, g);
                     }
@@ -326,6 +368,34 @@ macro_rules! binop {
             out
         }
     };
+}
+
+fn ai_for(af: &[usize], a_strides: &[usize], a_pad: usize, coords: &[usize]) -> usize {
+    let mut ai = 0usize;
+    for (i, c) in coords.iter().enumerate() {
+        if i < a_pad {
+            continue;
+        }
+        let ti = i - a_pad;
+        if af.get(i).copied().unwrap_or(1) == 1 {
+            ai += *c * a_strides[ti];
+        }
+    }
+    ai
+}
+
+fn bi_for(bf: &[usize], b_strides: &[usize], b_pad: usize, coords: &[usize]) -> usize {
+    let mut bi = 0usize;
+    for (i, c) in coords.iter().enumerate() {
+        if i < b_pad {
+            continue;
+        }
+        let ti = i - b_pad;
+        if bf.get(i).copied().unwrap_or(1) == 1 {
+            bi += *c * b_strides[ti];
+        }
+    }
+    bi
 }
 
 binop!(
