@@ -169,18 +169,20 @@ pub fn broadcast_factors(large: &Shape, small: &Shape) -> Option<Vec<usize>> {
 }
 
 /// Gradient merge helper: accumulate `g` into `t`'s grad.
+/// Borrows the grad cell once and merges in place to avoid cloning the
+/// existing gradient on every accumulation.
 pub(crate) fn accum_grad(t: &TensorHandle, g: Vec<f32>) {
-    let prev = t.grad_opt();
-    let merged = match prev {
-        Some(mut p) => {
+    let mut cell = t.grad.borrow_mut();
+    match cell.as_mut() {
+        Some(p) => {
             for (i, v) in g.iter().enumerate() {
                 p[i] += *v;
             }
-            p
         }
-        None => g,
-    };
-    t.set_grad(merged);
+        None => {
+            *cell = Some(g);
+        }
+    }
 }
 
 /// Binary op backward skeleton: clones inputs so closures own their data.
